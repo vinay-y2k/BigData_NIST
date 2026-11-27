@@ -1,6 +1,15 @@
 # ignore all hidden files
 .*
-
+.env
+.venv
 #un-ignore .gitignore file
 !.gitignore
 !.env.example
+
+# Generated EDA Reports & Runtime Assets
+src/assets/*.html
+assets/*.html
+
+
+# uv / Packaging Caches
+.uv/

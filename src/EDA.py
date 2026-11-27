@@ -61,7 +61,8 @@ def initialize_database():
         confidence_score DECIMAL(5, 4) NOT NULL
     );
 
-    CREATE INDEX idx_ticks_asset_timestamp ON price_velocity_ticks(asset_id, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_cache_vector_cosine ON market_analysis_cache USING hnsw (semantic_embedding vector_cosine_ops)
+    WITH (m = 32, ef_construction = 128);
     """
     print("Constructing secure NIST-aligned database schema...")
     cursor.execute(setup_queries)
@@ -107,7 +108,7 @@ def run_laptop_ingestion_pipeline():
         asset_id = asset_map[ticker]
         
         # Download data isolating one asset at a time
-        df = yf.download(ticker, period="max", interval="1d", progress=False)
+        df = yf.download(ticker, period="max", interval="1d", auto_adjust=True, progress=False)
         if df.empty:
             continue
             
