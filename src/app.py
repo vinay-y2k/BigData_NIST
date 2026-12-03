@@ -86,21 +86,33 @@ class SecurityError(Exception):
     pass
 
 SAFE_BUILTINS = {
+    "__import__": __import__,
     "len": len, "min": min, "max": max, "sum": sum, "abs": abs,
     "round": round, "sorted": sorted, "list": list, "dict": dict,
     "set": set, "tuple": tuple, "str": str, "int": int, "float": float, "bool": bool,
 }
 
+ALLOWED_MODULES = {"datetime", "numpy", "pandas", "math"}
+BLOCKED_CALLS = {"open", "eval", "exec", "compile", "__import__", "getattr", "setattr", "delattr"}
+
 def validate_safe_ast(code_str: str):
-    """Blocks imports and dunder attribute escapes before exec()."""
+    """Allows safe math/date/pandas imports while blocking OS/file/network imports and dunder escapes."""
     tree = ast.parse(code_str, mode="exec")
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            raise SecurityError("Import statements are blocked by AST security policy.")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] not in ALLOWED_MODULES:
+                    raise SecurityError(f"Import of '{alias.name}' is blocked by NIST AST security policy.")
+        if isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").split(".")[0]
+            if mod not in ALLOWED_MODULES:
+                raise SecurityError(f"Import from '{node.module}' is blocked by NIST AST security policy.")
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise SecurityError(f"Access to dunder attribute '{node.attr}' is blocked.")
+            raise SecurityError(f"Access to dunder attribute '{node.attr}' is blocked by policy.")
         if isinstance(node, ast.Name) and node.id.startswith("__"):
-            raise SecurityError(f"Access to restricted identifier '{node.id}' is blocked.")
+            raise SecurityError(f"Access to restricted identifier '{node.id}' is blocked by policy.")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in BLOCKED_CALLS:
+            raise SecurityError(f"Call to '{node.func.id}()' is blocked by NIST AST execution policy.")
 
 # Audit logging
 def log_audit_event(user_query: str, route_taken: str, confidence: float, status: str, generated_code: str = "", conn=None):
@@ -150,6 +162,7 @@ class LocalQwenAnalyst:
         6. When a specific stock or ticker is mentioned, ALWAYS filter df['ticker'] == 'TICKER' (correcting obvious typos like APPL -> AAPL).
         7. Never use .iloc[0] blindly on a filtered DataFrame without checking if it is empty. When asked for a specific date that might be a weekend or market holiday, filter for dates <= target_date and take the last available trading row (e.g., sub[sub['timestamp'].dt.date <= target_date].sort_values('timestamp').tail(1)[['ticker', 'timestamp', 'close_price']]).
         8. When asked for "current", "latest", or "recent" prices/metrics, group by 'ticker' at the latest 'timestamp'.
+        9. When asked for the "best performing" or "top performing" stock over a period, calculate percentage return per ticker: ((last_close - first_close) / first_close) * 100, and return a DataFrame with 'ticker', 'start_price', 'end_price', and 'return_pct' sorted descending.
         """
 
         try:
