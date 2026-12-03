@@ -3,7 +3,7 @@ from psycopg2.extras import RealDictCursor
 import ollama
 from config_helper import get_db_config
 
-DB_CONFIG = get_db_config()
+DB_CONFIG = get_db_config(readonly=False)
 
 class SemanticRouter:
     def __init__(self, confidence_threshold=0.82, delta_gate=0.04):

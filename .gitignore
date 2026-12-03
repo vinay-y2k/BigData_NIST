@@ -13,3 +13,10 @@ assets/*.html
 
 # uv / Packaging Caches
 .uv/
+
+
+# Python Bytecode & Caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class

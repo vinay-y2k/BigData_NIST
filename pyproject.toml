@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "chronos-forecasting>=2.3.2",
+    "cryptography>=51.0.0",
     "dash>=4.5.1",
     "dotenv>=0.9.9",
     "lightgbm>=4.7.0",

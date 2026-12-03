@@ -7,26 +7,123 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import matplotlib
 matplotlib.use("Agg")
-
+import ast
 import dash
 from dash import dcc, html, dash_table
 from dash.dependencies import Input, Output, State
 import plotly.graph_objects as go
 import litellm
 import sweetviz as sv
-
+import re
 from config_helper import get_db_config
 from semantic_router import SemanticRouter
 from forecasting_engine import run_full_tournament
 
 warnings.filterwarnings("ignore")
 
-DB_CONFIG = get_db_config()
+DB_CONFIG = get_db_config(readonly=True)
 router = SemanticRouter(confidence_threshold=0.76, delta_gate=0.02)
 
 # Ensure assets folder exists for Sweetviz HTML reports
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 os.makedirs(ASSETS_DIR, exist_ok=True)
+
+# Helper Functions
+def get_stock_on_date(df: pd.DataFrame, ticker: str, date_str: str) -> pd.DataFrame:
+    """Safely fetches a ticker's price on date_str, falling back to the nearest prior trading day."""
+    target_ts = pd.to_datetime(date_str).normalize()
+    sub = df[(df["ticker"] == ticker.upper()) & (df["timestamp"] <= target_ts)]
+    if sub.empty:
+        return pd.DataFrame({"message": [f"No data found for {ticker} on or before {date_str}"]})
+    return sub.sort_values("timestamp").tail(1)[["ticker", "company_name", "timestamp", "close_price", "price_velocity"]]
+
+# Shared in-memory store populated by Tab 1 (or on-demand by Tab 2)
+FORECAST_CACHE = {}
+
+def lookup_stock_price(df: pd.DataFrame, ticker: str, date_str: str) -> pd.DataFrame:
+    """Returns actual historical close if date <= latest record, or 4-model forecast if date is in the future."""
+    t = ticker.upper()
+    target_ts = pd.to_datetime(date_str).normalize()
+    max_hist_date = df["timestamp"].max().normalize()
+
+    # 1. Historical lookup (falls back to nearest prior trading day for weekends/holidays)
+    if target_ts <= max_hist_date:
+        sub = df[(df["ticker"] == t) & (df["timestamp"] <= target_ts)]
+        if sub.empty:
+            return pd.DataFrame({"message": [f"No historical data found for {t} on or before {date_str}"]})
+        return sub.sort_values("timestamp").tail(1)[["ticker", "company_name", "timestamp", "close_price", "price_velocity"]]
+
+    # 2. Future 4-model forecast lookup
+    if t not in FORECAST_CACHE:
+        FORECAST_CACHE[t] = run_full_tournament(t, forecast_days=365, backtest_days=30)
+
+    res = FORECAST_CACHE[t]
+    f_df = pd.DataFrame({
+        "date": pd.to_datetime(res["future_dates"]).normalize(),
+        "ARIMA": res["forecasts"]["ARIMA"],
+        "Prophet": res["forecasts"]["Prophet"],
+        "LightGBM": res["forecasts"]["LightGBM"],
+        "Chronos-Bolt": res["forecasts"]["Chronos-Bolt"],
+    })
+
+    match = f_df[f_df["date"] <= target_ts].tail(1)
+    if match.empty:
+        return pd.DataFrame({"message": [f"Date {date_str} is outside the 12-month forecast horizon."]})
+
+    row = match.iloc[0]
+    return pd.DataFrame([{
+        "ticker": t,
+        "forecast_date": row["date"].strftime("%Y-%m-%d"),
+        "ARIMA ($)": round(float(row["ARIMA"]), 2),
+        "Prophet ($)": round(float(row["Prophet"]), 2),
+        "LightGBM ($)": round(float(row["LightGBM"]), 2),
+        "Chronos-Bolt ($)": round(float(row["Chronos-Bolt"]), 2),
+    }])
+
+
+# Avoid Prompt-injected arbitrary Python code execution
+class SecurityError(Exception):
+    pass
+
+SAFE_BUILTINS = {
+    "len": len, "min": min, "max": max, "sum": sum, "abs": abs,
+    "round": round, "sorted": sorted, "list": list, "dict": dict,
+    "set": set, "tuple": tuple, "str": str, "int": int, "float": float, "bool": bool,
+}
+
+def validate_safe_ast(code_str: str):
+    """Blocks imports and dunder attribute escapes before exec()."""
+    tree = ast.parse(code_str, mode="exec")
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            raise SecurityError("Import statements are blocked by AST security policy.")
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            raise SecurityError(f"Access to dunder attribute '{node.attr}' is blocked.")
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            raise SecurityError(f"Access to restricted identifier '{node.id}' is blocked.")
+
+# Audit logging
+def log_audit_event(user_query: str, route_taken: str, confidence: float, status: str, generated_code: str = "", conn=None):
+    """Inserts an append-only audit record, reusing an open connection if provided."""
+    sql = """
+        INSERT INTO query_audit_log (user_query, route_taken, confidence_score, generated_code, status)
+        VALUES (%s, %s, %s, %s, %s);
+    """
+    owns_conn = conn is None
+    try:
+        if owns_conn:
+            conn = psycopg2.connect(**DB_CONFIG)
+        with conn.cursor() as cur:
+            cur.execute(sql, (user_query, route_taken, round(float(confidence), 4), generated_code, status))
+        conn.commit()
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        print(f"⚠️ Audit DB logging warning: {e}")
+    finally:
+        if owns_conn and conn:
+            conn.close()
+
 
 
 # --- RESILIENT LOCAL QWEN CODE-EXECUTION AGENT ---
@@ -37,17 +134,22 @@ class LocalQwenAnalyst:
 
     def ask(self, user_prompt: str, df: pd.DataFrame):
         schema_info = {col: str(dtype) for col, dtype in zip(df.columns, df.dtypes)}
+        max_date_str = df["timestamp"].max().strftime("%Y-%m-%d")
         system_prompt = f"""
         You are an expert Python financial data analyst. You are given a pandas DataFrame named 'df' containing historical daily stock records across multiple tickers.
         Columns and types: {schema_info}
+        Available tickers in df: {sorted(df['ticker'].unique().tolist())}
 
         Write ONLY valid, executable Python code to answer the user's request.
         Rules:
         1. Do NOT include markdown formatting, backticks, or explanations.
         2. Store the final answer (scalar, string, Series, or DataFrame) in a variable named 'result'.
         3. Do NOT redefine 'df' or read external files.
-        4. 'df' contains multiple dates per ticker. When asked for "current", "latest", or "recent" prices/metrics, filter to the latest 'timestamp' per 'ticker' (e.g., df.sort_values('timestamp').groupby('ticker').last().reset_index()) and include 'ticker' and 'timestamp' in 'result'.
-        5. Always include 'ticker' when returning per-stock metrics so results are identifiable.
+        4. When asked for a stock's price (historical OR predicted) on a specific date, ALWAYS call: result = lookup_stock_price(df, 'TICKER', 'YYYY-MM-DD')
+        5. When combining multiple conditions in pandas, ALWAYS wrap each condition in parentheses: (cond1) & (cond2).
+        6. When a specific stock or ticker is mentioned, ALWAYS filter df['ticker'] == 'TICKER' (correcting obvious typos like APPL -> AAPL).
+        7. Never use .iloc[0] blindly on a filtered DataFrame without checking if it is empty. When asked for a specific date that might be a weekend or market holiday, filter for dates <= target_date and take the last available trading row (e.g., sub[sub['timestamp'].dt.date <= target_date].sort_values('timestamp').tail(1)[['ticker', 'timestamp', 'close_price']]).
+        8. When asked for "current", "latest", or "recent" prices/metrics, group by 'ticker' at the latest 'timestamp'.
         """
 
         try:
@@ -68,14 +170,28 @@ class LocalQwenAnalyst:
             elif "```" in code:
                 code = code.split("```")[1].split("```")[0].strip()
 
-            print(f"\n💻 [QWEN GENERATED CODE]:\n{code}\n")
+            # Auto-sanitize .dt.date so Pandas 3.x Timestamp comparisons never crash
+            code = code.replace(".dt.date", "")
 
-            local_env = {"df": df, "pd": pd, "result": None}
+            print(f"\n💻 [QWEN GENERATED CODE]:\n{code}\n")
+            
+            # Verify code syntax tree before execution
+            validate_safe_ast(code)
+            local_env = {
+                "__builtins__": SAFE_BUILTINS,
+                "df": df,
+                "pd": pd,
+                "lookup_stock_price" :lookup_stock_price,
+                "result": None,
+            }
+
+            # local_env = {"df": df, "pd": pd, "result": None}
             old_stdout = sys.stdout
             captured = sys.stdout = StringIO()
 
             try:
-                exec(code, {}, local_env)
+                # exec(code, {}, local_env)
+                exec(code, {"__builtins__": SAFE_BUILTINS}, local_env)
             finally:
                 sys.stdout = old_stdout
 
@@ -83,16 +199,21 @@ class LocalQwenAnalyst:
 
             # 3-Tier Output Extraction Cascade
             if local_env.get("result") is not None:
-                return local_env["result"], code
+                return local_env["result"], code, "SUCCESS"
             if printed_text:
-                return printed_text, code
+                return printed_text, code, "SUCCESS"
 
             # Fallback: evaluate the last non-empty line if written as an expression
             last_line = [ln.strip() for ln in code.splitlines() if ln.strip()][-1]
-            return eval(last_line, {}, local_env), code
+            # return eval(last_line, {}, local_env), code
+            return eval(last_line, {"__builtins__": SAFE_BUILTINS}, local_env), code, "SUCCESS"
 
+        except SecurityError as se:
+            return f"Security Policy Blocked Execution: {str(se)}", code, "SECURITY_BLOCKED"
+        except IndexError:
+            return "No trading records matched that exact ticker or date (check ticker spelling or market holidays/weekends).", code, "EMPTY_RESULT"
         except Exception as e:
-            return f"❌ Code Execution Error: {str(e)}", ""
+            return f"Code Execution Error: {str(e)}",code, "ERROR"
 
 
 qwen_analyst = LocalQwenAnalyst()
@@ -239,7 +360,7 @@ app.layout = html.Div(
 )
 def update_forecast_tab(n_clicks, ticker):
     res = run_full_tournament(ticker, forecast_days=365, backtest_days=30)
-
+    FORECAST_CACHE[ticker] = res
     # 1. Build 30-Day Walk-Forward Backtest Leaderboard
     leaderboard = html.Div([
         html.H4(f"🏆 30-Day Walk-Forward Backtest Accuracy Leaderboard ({ticker})", style={"color": "#2c3e50", "marginBottom": "8px"}),
@@ -297,12 +418,19 @@ def update_forecast_tab(n_clicks, ticker):
 
 
 # --- CALLBACK 2: SEMANTIC ROUTER + QWEN ANALYST + SWEETVIZ ---
+
+DESTRUCTIVE_SQL_PATTERN = re.compile(
+    r"\b(drop\s+(table|database|index|schema)|truncate\s+table|delete\s+from|alter\s+table|insert\s+into|update\s+\w+\s+set|grant\s+|revoke\s+)\b",
+    re.IGNORECASE,
+      )
+
 @app.callback(
     [Output("router-diagnostics-banner", "children"),
      Output("nl-output-viewport", "children")],
     Input("run-nl-btn", "n_clicks"),
     State("nl-query-input", "value"),
 )
+
 def handle_nl_query(n_clicks, query_text):
     if not query_text or n_clicks == 0:
         return "📟 Semantic Router & Local Qwen Analyst Ready.", html.Div(
@@ -311,7 +439,23 @@ def handle_nl_query(n_clicks, query_text):
         )
 
     clean_q = query_text.strip()
-
+    # Path 0: Pre-Execution Input Firewall (Blocks destructive SQL/DDL commands immediately)
+    if DESTRUCTIVE_SQL_PATTERN.search(clean_q):
+        log_audit_event(clean_q, "INPUT_FIREWALL", 0.0, "SECURITY_BLOCKED")
+        return (
+            " [ROUTE: INPUT FIREWALL BLOCKED] Destructive DDL/DML command rejected and audited.",
+            html.Div(
+                "Security Policy Violation: Destructive database commands (DROP, TRUNCATE, DELETE, ALTER) are strictly prohibited.",
+                style={
+                    "padding": "18px",
+                    "backgroundColor": "#fdedec",
+                    "border": "1px solid #e74c3c",
+                    "color": "#c0392b",
+                    "borderRadius": "4px",
+                    "fontWeight": "bold",
+                },
+            ),
+        )
     # Path 1: Sweetviz Exploratory Data Analysis Report
     if "report" in clean_q.lower() or "sweetviz" in clean_q.lower():
         conn = psycopg2.connect(**DB_CONFIG)
@@ -325,6 +469,7 @@ def handle_nl_query(n_clicks, query_text):
             for col in ["open_price", "high_price", "low_price", "close_price", "price_velocity"]:
                 df[col] = df[col].astype(float)
         finally:
+            log_audit_event(clean_q, "SWEETVIZ_EDA", 1.0, "SUCCESS")
             conn.close()
 
         report_path = os.path.join(ASSETS_DIR, "system_eda_report.html")
@@ -354,8 +499,14 @@ def handle_nl_query(n_clicks, query_text):
                 cur.execute("SET statement_timeout = 3000;")
                 cur.execute(route_decision["sql"])
                 rows = [dict(r) for r in cur.fetchall()]
+            status = "SUCCESS"
+        except Exception:
+            conn.rollback()  # Clear failed transaction state so audit INSERT succeeds
+            raise
         finally:
+            log_audit_event(clean_q, "SQL_BYPASS", route_decision["confidence"], status, route_decision["sql"], conn=conn)
             conn.close()
+
 
         banner = (
             f"⚡ [ROUTE: SQL FAST-PATH HIT] Cosine Confidence: {route_decision['confidence']:.4f} | "
@@ -385,7 +536,10 @@ def handle_nl_query(n_clicks, query_text):
     finally:
         conn.close()
 
-    answer, generated_code = qwen_analyst.ask(clean_q, df)
+    # Run Qwen + AST Sandbox purely in Python RAM 
+    answer, generated_code, exec_status = qwen_analyst.ask(clean_q, df)
+    # Call log_audit_event WITHOUT conn= (so conn=None -> opens Connection B for <5 ms, commits, and closes)
+    log_audit_event(clean_q, "QWEN_ANALYST", route_decision["confidence"], exec_status, generated_code)
     banner = (
         f"🧠 [ROUTE: QWEN CODER FALLBACK] Cache Confidence ({route_decision['confidence']:.4f}) below 0.82 gate. "
         f"Synthesized live Pandas execution."
@@ -417,5 +571,5 @@ def handle_nl_query(n_clicks, query_text):
 
 
 if __name__ == "__main__":
-    print("🚀 Launching NISTSphere Unified Platform at http://127.0.0")
+    print("Launching NISTSphere Unified Platform at http://127.0.0")
     app.run(debug=True, dev_tools_hot_reload=False, port=8050)

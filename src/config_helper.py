@@ -1,7 +1,7 @@
 from pathlib import Path
 from dotenv import dotenv_values
 
-def get_db_config():
+def get_db_config(readonly: bool = False):
     """
     Centralized configuration helper.
     Locates the root .env file and builds the laptop-safe database configuration payload.
@@ -11,17 +11,15 @@ def get_db_config():
     env_path = SCRIPT_DIR / ".." / ".env"
     
     config = dotenv_values(env_path)
-    
-    # Enforce strict fallback checks to alert you immediately if your .env file is missing keys
-    required_keys = ['DB_NAME', 'DB_USER', 'DB_PASSWORD']
-    for key in required_keys:
-        if key not in config or not config[key]:
-            raise KeyError(f"Configuration Failure: '{key}' variable is missing from your .env file layout.")
 
+    user = config.get("DB_CONSUMER_USER", config["DB_USER"]) if readonly else config["DB_USER"]
+    password = config.get("DB_CONSUMER_PASSWORD", config["DB_PASSWORD"]) if readonly else config["DB_PASSWORD"]
+    
+   
     return {
-        "dbname": config['DB_NAME'],
-        "user": config['DB_USER'],
-        "password": config['DB_PASSWORD'],
+        "dbname": config["DB_NAME"],
+        "user": user,
+        "password": password,
         "host": "localhost",
-        "port": 5432
+        "port": 5432,
     }

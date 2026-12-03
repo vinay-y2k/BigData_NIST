@@ -16,7 +16,7 @@ warnings.filterwarnings("ignore")
 logging.getLogger("prophet").setLevel(logging.WARNING)
 logging.getLogger("cmdstanpy").setLevel(logging.WARNING)
 
-DB_CONFIG = get_db_config()
+DB_CONFIG = get_db_config(readonly=True)
 
 # Lazy-load Chronos-Bolt once in memory to save RAM and startup time
 _CHRONOS_PIPELINE = None
@@ -91,6 +91,78 @@ def _predict_lightgbm(train_df: pd.DataFrame, steps: int) -> list:
         curr["close_lag_3"] = curr["close_lag_1"]
         curr["close_lag_1"] = next_val
     return preds
+
+'''No improvement seen
+def _predict_lightgbm(train_df: pd.DataFrame, steps: int) -> list:
+    """
+    Upgraded Multivariate LightGBM:
+    - Uses normalized price_velocity, intraday range, rolling moving-average ratios, and relative volume.
+    - Predicts daily percentage returns (allowing trend extrapolation) and reconstructs dollar prices.
+    """
+    data = train_df[["open_price", "high_price", "low_price", "close_price", "volume", "price_velocity"]].copy()
+
+    # 1. Scale-invariant financial features from existing PostgreSQL columns
+    data["norm_velocity"] = data["price_velocity"] / data["open_price"]
+    data["intraday_range"] = (data["high_price"] - data["low_price"]) / data["open_price"]
+    data["rel_volume"] = data["volume"] / (data["volume"].rolling(10).mean() + 1e-8)
+    data["return_1d"] = data["close_price"].pct_change()
+
+    # Lagged momentum & volatility signals
+    for lag in (1, 3, 5, 10):
+        data[f"ret_lag_{lag}"] = data["return_1d"].shift(lag)
+        data[f"vel_lag_{lag}"] = data["norm_velocity"].shift(lag)
+        data[f"range_lag_{lag}"] = data["intraday_range"].shift(lag)
+        data[f"rvol_lag_{lag}"] = data["rel_volume"].shift(lag)
+
+    # Moving average distance ratios (updated dynamically during recursion)
+    data["ma5_ratio"] = data["close_price"] / data["close_price"].rolling(5).mean()
+    data["ma20_ratio"] = data["close_price"] / data["close_price"].rolling(20).mean()
+
+    # Target: Next day's percentage return
+    data["target_return"] = data["return_1d"].shift(-1)
+    train_clean = data.dropna()
+
+    feature_cols = [
+        c for c in train_clean.columns
+        if "_lag_" in c or c in ["norm_velocity", "intraday_range", "rel_volume", "ma5_ratio", "ma20_ratio"]
+    ]
+
+    model = lgb.LGBMRegressor(
+        n_estimators=150,
+        learning_rate=0.03,
+        max_depth=4,
+        num_leaves=15,
+        subsample_for_bin=500,
+        random_state=42,
+        verbose=-1,
+    )
+    model.fit(train_clean[feature_cols], train_clean["target_return"])
+
+    # 2. Recursive multi-step forecast updating price-derived ratios on every step
+    close_history = list(data["close_price"].values[-25:])
+    curr = data[feature_cols].iloc[-1:].copy()
+    preds = []
+
+    for _ in range(steps):
+        pred_ret = float(model.predict(curr)[0])
+        # Clip extreme daily swings to keep multi-month recursive rollouts realistic
+        pred_ret = float(np.clip(pred_ret, -0.05, 0.05))
+
+        next_price = close_history[-1] * (1.0 + pred_ret)
+        preds.append(next_price)
+        close_history.append(next_price)
+
+        # Shift return lags forward and recompute moving-average ratios
+        curr["ret_lag_10"] = curr["ret_lag_5"]
+        curr["ret_lag_5"] = curr["ret_lag_3"]
+        curr["ret_lag_3"] = curr["ret_lag_1"]
+        curr["ret_lag_1"] = pred_ret
+        curr["ma5_ratio"] = next_price / np.mean(close_history[-5:])
+        curr["ma20_ratio"] = next_price / np.mean(close_history[-20:])
+
+    return preds
+'''
+
 
 def _predict_chronos(train_df: pd.DataFrame, steps: int) -> list:
     """Zero-shot foundation model prediction (handles >64 steps via rolling chunks)."""

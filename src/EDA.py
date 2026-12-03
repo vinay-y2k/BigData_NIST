@@ -5,6 +5,7 @@ import yfinance as yf
 import pandas as pd
 from pathlib import Path
 from dotenv import dotenv_values
+from config_helper import get_db_config
 
 # Get the path to the directory where this script lives
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -12,14 +13,7 @@ env_path = SCRIPT_DIR/".."/ ".env"
 
 config = dotenv_values(env_path)
 
-# Optimized Laptop-Safe DB Config
-DB_CONFIG = {
-    "dbname": config['DB_NAME'],
-    "user": config['DB_USER'],
-    "password": config['DB_PASSWORD'],
-    "host": "localhost",
-    "port": 5432
-}
+DB_CONFIG = get_db_config(readonly=False)
 
 def initialize_database():
     """Drops old entities and creates a clean schema optimized for time-series and vectors."""
@@ -60,6 +54,17 @@ def initialize_database():
         execution_route VARCHAR(50) NOT NULL,
         confidence_score DECIMAL(5, 4) NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS query_audit_log (
+    audit_id BIGSERIAL PRIMARY KEY,
+    executed_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    user_query TEXT NOT NULL,
+    route_taken VARCHAR(30) NOT NULL,
+    confidence_score DECIMAL(5,4),
+    generated_code TEXT,
+    status VARCHAR(20) NOT NULL
+    );
+
 
     CREATE INDEX IF NOT EXISTS idx_cache_vector_cosine ON market_analysis_cache USING hnsw (semantic_embedding vector_cosine_ops)
     WITH (m = 32, ef_construction = 128);
