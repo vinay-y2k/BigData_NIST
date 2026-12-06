@@ -116,7 +116,14 @@ ollama pull qwen2.5-coder:7b
 
 ## Installation & Running the Application
 
-1. **Create a Virtual Environment & Install Dependencies:**
+1. **Clone the repository and navigate to the project root:**
+
+   ```bash
+   git clone https://github.com/vinay-y2k/BigData_NIST.git
+   cd BigData_NIST
+   ```
+
+2. **Create a Virtual Environment & Install Dependencies:**
    - **Option A: Using `uv` (Recommended — uses `uv.lock` for exact reproducibility):**
 
      ```powershell
@@ -133,7 +140,7 @@ ollama pull qwen2.5-coder:7b
      ```
      _(On macOS/Linux, activate with `source .venv/bin/activate`)_.
 
-2. **Configure Environment Variables (`.env` in project root):**
+3. **Configure Environment Variables (`.env` in project root):**
 
    ```env
    DB_NAME=nist_bigdata
@@ -146,7 +153,7 @@ ollama pull qwen2.5-coder:7b
    DB_CONSUMER_PASSWORD=Consumer_ReadOnly_2026
    ```
 
-3. **Initialize Schema & Ingest Historical Market Data:**
+4. **Initialize Schema & Ingest Historical Market Data:**
 
    ```powershell
    cd src
@@ -155,7 +162,7 @@ ollama pull qwen2.5-coder:7b
 
    _(Creates `asset_metadata`, `price_velocity_ticks`, `market_analysis_cache`, the HNSW Cosine index, and streams historical ticks for 28 equities)._
 
-4. **Create Least-Privilege Consumer Role & Audit Table in PostgreSQL:**
+5. **Create Least-Privilege Consumer Role & Audit Table in PostgreSQL:**
 
    ```sql
    CREATE TABLE IF NOT EXISTS query_audit_log (
@@ -176,13 +183,13 @@ ollama pull qwen2.5-coder:7b
    GRANT USAGE, SELECT ON SEQUENCE query_audit_log_audit_id_seq TO nist_consumer;
    ```
 
-5. **Seed the HNSW Semantic Router Cache:**
+6. **Seed the HNSW Semantic Router Cache:**
 
    ```powershell
    python semantic_router.py
    ```
 
-6. **Launch the Unified Web Application:**
+7. **Launch the Unified Web Application:**
    ```powershell
    python app.py
    ```
