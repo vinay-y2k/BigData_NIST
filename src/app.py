@@ -164,7 +164,7 @@ class LocalQwenAnalyst:
         8. When asked for "current", "latest", or "recent" prices/metrics, group by 'ticker' at the latest 'timestamp'.
         9. When asked for the "best performing" or "top performing" stock over a period, calculate percentage return per ticker: ((last_close - first_close) / first_close) * 100, and return a DataFrame with 'ticker', 'start_price', 'end_price', and 'return_pct' sorted descending.
         """
-
+        code ="" # ensures except blocks always have a string to return
         try:
             response = litellm.completion(
                 model=self.model_name,
