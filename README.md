@@ -73,12 +73,23 @@ project/
 ├── uv.lock                     # Cross-platform dependency lockfile
 ├── requirements.txt            # Pinned pip requirements for standard venv users
 └── src/
-    ├── eda.py                  # Schema initializer, HNSW index builder & bulk ingestion
-    ├── config_helper.py        # Centralized .env loader (admin vs. readonly consumer roles)
-    ├── semantic_router.py      # nomic-embed-text + pgvector HNSW gateway & cache seeder
-    ├── forecasting_engine.py   # 4-Model tournament & 30-day walk-forward backtester
-    ├── app.py                  # Unified HTTPS Plotly Dash application (Tabs 1 & 2)
-    └── assets/                 # Output directory for generated Sweetviz HTML reports
+|    ├── eda.py                  # Schema initializer, HNSW index builder & bulk ingestion
+|    ├── config_helper.py        # Centralized .env loader (admin vs. readonly consumer roles)
+|    ├── semantic_router.py      # nomic-embed-text + pgvector HNSW gateway & cache seeder
+|    ├── forecasting_engine.py   # 4-Model tournament & 30-day walk-forward backtester
+|    ├── app.py                  # Unified HTTPS Plotly Dash application (Tabs 1 & 2)
+|    └── assets/                 # Output directory for generated Sweetviz HTML reports
+└──images/                       # Contains Live Demonstration image files
+     ├── Dashboard_overview.png
+     ├── Bottom-Half.png
+     ├── Plotly-graph-Selective-zoom.png
+     ├── MSFT-actual.png
+     ├── Tab-2.png
+     ├── Tab-2-1.png
+     ├── Postgres-DB-Docker.png
+     ├── Postgres-DB-tables.png
+     └── Local-AI-model-used.png
+
 ```
 
 ---
