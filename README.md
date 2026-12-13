@@ -215,6 +215,31 @@ ollama pull qwen2.5-coder:7b
 
 ---
 
+## Live Demonstration Results
+
+### Dashboard Overview (Tab-1)
+
+![Dashboard Overview](images/Dashboard_overview.png)
+![Dashboard Overview](images/Bottom-Half.png)
+
+### MSFT stock price Prediction (Zoom of selected range)
+
+![zoom of selected range](images/Plotly-graph-Selective-zoom.png)
+
+### MSFT Actual price
+
+![MSFT actual price](images/MSFT-actual.png)
+
+### Tab-2 AI Data Analyst & Sweetviz EDA
+
+![MSFT stock price prediction on a particular future date](images/Tab-2.png)
+
+### Tab-2 General query answer
+
+![Generic Query Answer](images/Tab-2-1.png)
+
+---
+
 ## AI Usage, Transparency & Risk Disclosure (NIST AI RMF Alignment)
 
 In accordance with **NIST AI 100-1 (AI Risk Management Framework)** and software provenance best practices, this project discloses how Artificial Intelligence and Large Language Models are utilized across both **runtime operations** and **software development**:
