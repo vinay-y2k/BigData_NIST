@@ -238,6 +238,18 @@ ollama pull qwen2.5-coder:7b
 
 ![Generic Query Answer](images/Tab-2-1.png)
 
+### Local Postgres Database running inside Docker
+
+![Docker VM](images/Postgres-DB-Docker.png)
+
+### Postgres DB Tables , Audit Log ,NL-DBA SQL FAST PATH (query text examples)
+
+![Local DB Tables](images/Postgres-DB-tables.png)
+
+### Local AI model(Being used in Tab-2)
+
+![QWEN-AI-Model-Loaded](images/Local-AI-model-used.png)
+
 ---
 
 ## AI Usage, Transparency & Risk Disclosure (NIST AI RMF Alignment)
